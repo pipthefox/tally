@@ -45,3 +45,8 @@
 - `canon/` holds the maintainer's design docs, requirements and decisions; code + lode derive from it.
   Agents read and cite it, never edit it. enforced-by: CI `canon-guard` + CODEOWNERS `/canon/ @jfryman`.
   Conflict with canon: quote it in an issue/PR comment, the maintainer edits.
+
+## gitleaks on the first push
+- The gitleaks action scans `<first>^..<last>` on push; a repo's very first push has no parent, so that
+  run fails with `ambiguous argument` and scans nothing. It is not a finding: the next push or any PR
+  scans normally. Seen on tally's initial push (2026-12-11).
