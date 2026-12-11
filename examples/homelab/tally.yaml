@@ -1,0 +1,53 @@
+# An anonymised small-lab setup: a self-hosted GitLab (issues, MRs, plan files
+# in a notes repo, lode/plans in every repo), a GitHub account for the public
+# projects, one human owner and one agent account that opens MRs for review.
+# Runs in Kubernetes: tokens are files mounted from a Secret. Every hostname
+# and name here is made up.
+db: /var/lib/tally/tally.db
+listen: ":8080"
+sync_interval: 30m
+stale_days: 60
+
+owner: sam                         # waiting-on views default to this person
+humans:
+  sam: [sam, sam-gh]               # GitLab and GitHub usernames
+agents: [helper, helper-gh]        # their open, non-draft MRs wait on a human review
+bots: [renovate-bot, "renovate[bot]", "dependabot[bot]"]
+
+labels:                            # scoped impact::N / urgency::N / size::S|M|L / blocked::<who> / agent::ok are always read
+  asked: [high-priority]           # +2: the owner asked for it
+  promised: [queued]               # +1: an agent promised it
+  agent_ok: [queued, agent-todo]   # +1: an agent can finish it unattended
+  blocked_owner: [decision-needed] # waits on the owner
+  blocked_external: [blocked-upstream]
+
+score:                             # backlog-style priority: I x U / E + boosts
+  effort: {S: 1, M: 2, L: 4}
+  boost_asked: 2
+  boost_promised: 1
+  boost_unblocks: 2
+  boost_agent: 1
+
+sources:
+  - name: gitlab
+    kind: gitlab
+    url: https://gitlab.lab.example
+    token_file: /secrets/gitlab/token   # read_api only
+    human_activity: notes               # newest human note per issue (cached between syncs)
+  - name: github
+    kind: github
+    owners: [sam-gh]
+    token_file: /secrets/github/token   # fine-grained, read-only Issues + Pull requests + Metadata
+    optional: true                      # no token yet: skipped, not failed
+  - name: notes
+    kind: markdown                      # plan files in one repo
+    url: https://gitlab.lab.example
+    token_file: /secrets/gitlab/token
+    project: ops/notes
+    paths: [plans/active, plans/ideas, plans/debt]
+  - name: lode
+    kind: markdown                      # lode/plans/*.md in every repo the token sees
+    url: https://gitlab.lab.example
+    token_file: /secrets/gitlab/token
+    project: "*"
+    paths: [lode/plans]

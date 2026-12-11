@@ -1,0 +1,62 @@
+# tally: architecture
+
+```mermaid
+flowchart LR
+  GL[GitLab API] --> C1[gitlab connector]
+  GH[GitHub search API] --> C2[github connector]
+  MD[plan files: dir or GitLab repos] --> C3[markdown connector]
+  C1 & C2 & C3 --> N[normalize + score]
+  N --> S[(SQLite: items, links, annotations, events, sync_runs)]
+  S --> V[views: next, waiting, stale, search, bots]
+  V --> CLI[CLI] & API[HTTP /api] & MCP[MCP /mcp] & D[digest]
+```
+
+## Packages
+
+| package | role |
+|---|---|
+| `cmd/tally` | main; version via `-ldflags -X main.version` |
+| `internal/config` | YAML config (unknown keys are errors), token files/env, human/agent/bot lookups |
+| `internal/model` | `Item` and its content `Hash()` (sorted lists, UTC times; derived fields excluded) |
+| `internal/connector` | HTTP client (Link-header pagination, spans), `ParallelMap`, `Prev`, `ErrDisabled` |
+| `internal/connector/{gitlab,github,markdown}` | fetch + pure `Normalize*` functions (fixtures in `testdata/`) |
+| `internal/normalize` | label conventions -> priority fields; agent MR -> waiting on reviewer/owner; size guess |
+| `internal/score` | `Score`, `Impact`, `Urgency`, `Effort`, `Stale`: pure functions of item, time, weights |
+| `internal/store` | SQLite (modernc, WAL), migrations, `Sync`, `Rescore`, runs, `Backup` (VACUUM INTO) + `Check` |
+| `internal/syncer` | runs every source, records runs, Prometheus sync metrics; one failing source never stops the others |
+| `internal/views` | next / waiting / stale / search / lookup / bot folds / counts |
+| `internal/digest` | Markdown rendering; every item `[ref](url) title` with escaping |
+| `internal/server` | `serve`: scheduler, HTTP mux, MCP server (go-sdk, stateless streamable HTTP, JSON responses) |
+| `internal/cli` | commands; read views local or `--server` remote |
+| `internal/telemetry` | OTel setup from `OTEL_*` env (copied from molt) |
+
+## Connectors
+
+| kind | reads | human activity | notes |
+|---|---|---|---|
+| gitlab | `/issues` + `/merge_requests` (`scope=all`, or per group), state opened | newest human note per issue (`human_activity: notes`), fetched only when `updated_at` moved | `blocking_issues_count` -> unblocks boost; `due_date` -> due |
+| github | `/search/issues?q=user:<owner> is:open archived:false` per owner (≤1000 each) | `updated_at` | optional: no token = disabled, items untouched |
+| markdown | files under `paths` (top level unless `recursive`), from `dir` or GitLab `project` (`*` = every project) | file mtime / last commit | frontmatter `status impact urgency size blocked_on agent_ok due title`; status "done…" skips the file; "awaiting/needs/for <person>", "for review" -> waiting; "blocked" -> external; refs `group/repo#N` -> links. GitLab blobs cached by blob id across syncs |
+
+## Scoring
+
+`score = I × U ÷ E + boosts`, rounded to 2 places.
+- I: label, else security 3, idea 1, else 2.
+- U: due ≤30 d 3, ≤60 d 2 (beats a label); label; MR 2; human activity ≤14 d 2; else 1.
+- E: `score.effort[size]` (S 1, M 2, L 4).
+- Boosts: asked, promised, unblocks (>0), agent_ok; weights in config.
+Rescored at every sync (due dates move urgency).
+
+## Store and sync
+
+- `items(key, …, hash, data JSON, first_seen, changed_at, gone_at)`; `links(from_key, to_ref, kind, origin)`; `annotations` (P1); `events` (append-only: added/changed/gone/back); `sync_runs`.
+- Sync per source in one transaction: insert new, update changed (hash differs or was gone), only rescore unchanged, mark missing gone. Two syncs of the same data leave items, links and events byte-identical (test `TestSyncIdempotent`).
+- A failing or disabled source records a run and leaves its items alone.
+
+## Metrics
+
+`tally_sync_last_success_timestamp_seconds{source}`, `tally_sync_last_status{source}`, `tally_sync_failures_total{source}`, `tally_sync_duration_seconds{source}`, `tally_source_items{source}`, `tally_source_enabled{source}`, `tally_items{view}`, `tally_build_info{version}`, plus Go/process collectors.
+
+## Security
+
+Read-only tokens; tokens only from files/env, never in argv, logs or errors (HTTP errors carry path + status only). The HTTP API and MCP have no auth: deploy on a trusted network.

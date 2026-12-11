@@ -1,0 +1,88 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/jfryman/tally/internal/connector"
+	"github.com/jfryman/tally/internal/model"
+	"github.com/jfryman/tally/internal/testcfg"
+)
+
+func fixture(t *testing.T) searchPage {
+	b, err := os.ReadFile("testdata/search.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p searchPage
+	if err := json.Unmarshal(b, &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestNormalize(t *testing.T) {
+	c := testcfg.Config()
+	p := fixture(t)
+	pr := Normalize(c, "github", p.Items[0])
+	if pr.Kind != model.KindMR || pr.Ref != "acme/tool#88" || pr.Key != "github:acme/tool#88" || pr.Project != "acme/tool" {
+		t.Errorf("pr identity %+v", pr)
+	}
+	if pr.URL != "https://github.com/acme/tool/pull/88" {
+		t.Errorf("url %q", pr.URL)
+	}
+	if pr.Urgency != 3 {
+		t.Errorf("urgency-3 label (GitHub dash form) not read: %d", pr.Urgency)
+	}
+	if pr.BlockedOn != "alice" { // agent-gh's PR waits on the owner
+		t.Errorf("blocked %q", pr.BlockedOn)
+	}
+	is := Normalize(c, "github", p.Items[1])
+	if is.Kind != model.KindIssue || is.Impact != 3 || is.Size != "S" || is.BlockedOn != "" {
+		t.Errorf("issue %+v", is)
+	}
+	if bot := Normalize(c, "github", p.Items[2]); !bot.Bot {
+		t.Error("dependabot PR should be bot noise")
+	}
+}
+
+func TestFetch(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gh" {
+			http.Error(w, "no", 401)
+			return
+		}
+		if r.URL.Path != "/search/issues" || !strings.Contains(r.URL.Query().Get("q"), "user:acme") {
+			http.NotFound(w, r)
+			return
+		}
+		b, _ := os.ReadFile("testdata/search.json")
+		_, _ = w.Write(b)
+	}))
+	defer srv.Close()
+	t.Setenv("TALLY_TEST_GH", "gh")
+	c := testcfg.Config()
+	s := c.Sources[1]
+	s.URL = srv.URL
+	g, err := New(c, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := g.Fetch(context.Background(), nil)
+	if err != nil || len(items) != 3 {
+		t.Fatalf("items %d err %v", len(items), err)
+	}
+}
+
+func TestDisabledWithoutToken(t *testing.T) {
+	c := testcfg.Config()
+	_, err := New(c, c.Sources[1])
+	if err == nil || !strings.Contains(err.Error(), connector.ErrDisabled.Error()) {
+		t.Fatalf("want disabled, got %v", err)
+	}
+}

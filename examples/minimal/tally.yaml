@@ -1,0 +1,12 @@
+# The smallest useful setup: one GitLab, one person, a local database.
+#   GITLAB_TOKEN=<read_api token> tally --config examples/minimal/tally.yaml sync
+#   tally --config examples/minimal/tally.yaml next
+db: tally.db
+owner: me
+humans:
+  me: [my-gitlab-username]
+sources:
+  - name: gitlab
+    kind: gitlab
+    url: https://gitlab.example.com
+    token_env: GITLAB_TOKEN
